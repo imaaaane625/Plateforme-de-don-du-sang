@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Don de sang : rendez-vous, analyse, stock</title>
+<style>
+:root { --bg:#F3F5F7; --ink:#1B2430; --muted:#5B6673; --blood:#A3122B; --blood-d:#7A0C20; --line:#D5DBE2; --ok:#1D7A5F; --warn:#A8690F; --card:#fff; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.55 "Segoe UI", system-ui, sans-serif; min-height:100vh; display:flex; flex-direction:column; }
+h1,h2,h3,.brand { font-family: Georgia, "Times New Roman", serif; font-weight:700; letter-spacing:-.01em; }
+header { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem 1.5rem; padding:.8rem 1.5rem; background:var(--card); border-bottom:3px solid var(--blood); }
+.brand { font-size:1.4rem; color:var(--blood); text-decoration:none; }
+nav { display:flex; flex-wrap:wrap; align-items:center; gap:.25rem 1rem; }
+nav a { color:var(--ink); text-decoration:none; padding:.3rem 0; border-bottom:2px solid transparent; }
+nav a.on, nav a:hover { border-color:var(--blood); }
+.who { color:var(--muted); margin-left:auto; }
+main { flex:1; width:100%; max-width:1000px; margin:0 auto; padding:1.5rem; }
+footer { text-align:center; color:var(--muted); font-size:.8rem; padding:1rem; }
+h1 { font-size:2.1rem; line-height:1.15; margin:.2rem 0 .8rem; }
+h2 { font-size:1.3rem; margin:2rem 0 .6rem; }
+.panel { background:var(--card); border:1px solid var(--line); border-radius:6px; padding:1rem 1.2rem; margin:.8rem 0; }
+form.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:.8rem 1rem; align-items:end; }
+label { display:flex; flex-direction:column; gap:.25rem; font-size:.9rem; color:var(--muted); }
+input, select, textarea { font:inherit; color:var(--ink); padding:.5rem .6rem; border:1px solid var(--line); border-radius:4px; background:#fff; }
+input:focus, select:focus, textarea:focus, button:focus-visible, a:focus-visible { outline:2px solid var(--blood); outline-offset:1px; }
+.btn, button { font:inherit; cursor:pointer; background:var(--blood); color:#fff; border:0; border-radius:4px; padding:.5rem 1rem; text-decoration:none; display:inline-block; }
+.btn:hover, button:hover { background:var(--blood-d); }
+button.sec { background:#fff; color:var(--blood); border:1px solid var(--blood); }
+button.link { background:none; color:var(--blood); padding:0; text-decoration:underline; }
+.scroll { overflow-x:auto; }
+table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); }
+th, td { text-align:left; padding:.5rem .7rem; border-bottom:1px solid var(--line); vertical-align:middle; }
+th { background:#EAEEF2; font-size:.85rem; color:var(--muted); font-weight:600; }
+td form { display:flex; gap:.4rem; flex-wrap:wrap; margin:0; }
+td form select { padding:.3rem; }
+.badge { display:inline-block; padding:.05rem .55rem; border-radius:99px; font-size:.82rem; border:1px solid var(--line); background:#fff; }
+.badge.ok { color:var(--ok); border-color:var(--ok); } .badge.warn { color:var(--warn); border-color:var(--warn); } .badge.bad { color:var(--blood); border-color:var(--blood); }
+.vide { color:var(--muted); font-style:italic; } .err { color:var(--blood); font-weight:600; }
+.kpis { display:flex; gap:1rem; flex-wrap:wrap; } .kpis div { flex:1; min-width:140px; } .kpis b { font:700 1.8rem Georgia, serif; color:var(--blood); display:block; }
+.notif.new { border-left:4px solid var(--blood); }
+#toast { position:fixed; bottom:1rem; left:50%; transform:translateX(-50%); background:var(--ink); color:#fff; padding:.6rem 1.1rem; border-radius:4px; opacity:0; pointer-events:none; transition:opacity .2s; max-width:90vw; }
+#toast.show { opacity:1; } #toast.bad { background:var(--blood); }
+@media (prefers-reduced-motion: reduce) { * { transition:none !important; } }
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="#/">Don de sang</a>
+  <nav id="menu"></nav>
+</header>
+<main id="app"></main>
+<footer>Projet pédagogique : ne remplace pas les procédures médicales officielles. Données personnelles protégées (loi 09-08).</footer>
+<div id="toast" role="status"></div>
+
+<script>
+// Frontend : application monopage en JavaScript pur (aucune dépendance)
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const GROUPES = ['O-', 'O+', 'A-', 'A+', 'B-', 'B+', 'AB-', 'AB+'];
+let session = JSON.parse(localStorage.getItem('session') || 'null');
+const state = { date: new Date().toISOString().slice(0, 10) };
+
+async function api(path, method = 'GET', body) {
+  const r = await fetch('/api' + path, {
+    method, body: body ? JSON.stringify(body) : undefined,
+    headers: { 'Content-Type': 'application/json', ...(session ? { Authorization: 'Bearer ' + session.token } : {}) },
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(j.erreur || 'Erreur'); e.data = j; throw e; }
+  return j;
+}
+function toast(msg, bad) {
+  const t = $('#toast'); t.textContent = msg; t.className = 'show' + (bad ? ' bad' : '');
+  clearTimeout(toast.t); toast.t = setTimeout(() => (t.className = ''), 3500);
+}
+const opts = (arr, sel) => arr.map((v) => `<option ${v === sel ? 'selected' : ''}>${esc(v)}</option>`).join('');
+const badge = (t, k = '') => `<span class="badge ${k}">${esc(t)}</span>`;
+const hm = (t) => esc(String(t || '').slice(0, 5));
+const table = (heads, rows) => rows.length
+  ? `<div class="scroll"><table><thead><tr>${heads.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`
+  : '<p class="vide">Rien à afficher pour le moment.</p>';
+const statutGroupe = (g, s) => s === 'verifie' ? badge(`${g} (vérifié)`, 'ok') : s === 'declare' ? badge(`${g} (déclaré)`, 'warn') : badge('Groupe inconnu', 'warn');
+const field = (name, label, type = 'text', extra = '') => `<label>${label}<input name="${name}" type="${type}" ${extra}></label>`;
+const groupSelect = (name, label, vide) => `<label>${label}<select name="${name}">${vide ? `<option value="">${vide}</option>` : ''}${opts(GROUPES)}</select></label>`;
+
+const MENUS = {
+  public: [['connexion', 'Connexion'], ['inscription', 'Devenir donneur'], ['inscription-hopital', 'Inscrire un hôpital']],
+  donneur: [['profil', 'Mon profil'], ['rdv', 'Rendez-vous'], ['campagnes', 'Campagnes'], ['historique', 'Historique'], ['notifications', 'Notifications']],
+  hopital: [['rdv-jour', 'Rendez-vous du jour'], ['analyses', 'Analyses'], ['stock', 'Stock'], ['demandes', 'Demandes de sang'], ['mes-campagnes', 'Campagnes']],
+  admin: [['admin-hopitaux', 'Hôpitaux'], ['admin-campagnes', 'Campagnes'], ['stats', 'Statistiques']],
+};
+const DEFAULT = { donneur: 'profil', hopital: 'rdv-jour', admin: 'admin-hopitaux' };
+const menu = () => [['accueil', 'Accueil'], ...MENUS[session ? session.role : 'public']];
+const page = () => location.hash.replace('#/', '') || 'accueil';
+
+const PAGES = {
+  // ----- Accueil : affiche -----
+  async accueil() {
+    let c = [], h = [], horsLigne = false;
+    try { [c, h] = await Promise.all([api('/campagnes'), api('/hopitaux')]); } catch { horsLigne = true; }
+
+    const goutte = '<path d="M12 2C12 2 4.5 10.5 4.5 15.5a7.5 7.5 0 0 0 15 0C19.5 10.5 12 2 12 2z"/>';
+    const pluie = Array.from({ length: 14 }, (_, i) =>
+      `<svg class="pluie" viewBox="0 0 24 24" aria-hidden="true" style="left:${3 + i * 7}%;--y:${10 + (i * 37) % 70}%;width:${12 + (i % 4) * 7}px;animation-delay:${(i * 0.9) % 6}s;animation-duration:${5 + (i % 3) * 2}s">${goutte}</svg>`
+    ).join('');
+    const tuiles = GROUPES.map((g) => `<div class="g"><svg viewBox="0 0 24 24" aria-hidden="true">${goutte}</svg><b>${g}</b></div>`).join('');
+    const boutons = session
+      ? `<a class="bt blanc" href="#/${DEFAULT[session.role]}">Accéder à mon espace</a>`
+      : `<a class="bt blanc" href="#/inscription">Je veux donner</a><a class="bt contour" href="#/connexion">J'ai déjà un compte</a>`;
+
+    return `<style>
+      .affiche{position:relative;overflow:hidden;background:#A3122B;color:#fff;border-radius:10px;padding:2.5rem 2rem 1.8rem;margin-bottom:1.5rem;border-bottom:8px solid #5E0A18}
+      .pluie{position:absolute;top:-8%;fill:#4A0712;opacity:0;animation:chute linear infinite;z-index:0}
+      @keyframes chute{0%{top:-8%;opacity:0}10%{opacity:.7}100%{top:105%;opacity:0}}
+      .affiche-corps{position:relative;z-index:1;display:grid;grid-template-columns:1.5fr 1fr;gap:1.5rem;align-items:center}
+      .kicker{display:inline-block;letter-spacing:.25em;font-size:.8rem;font-weight:700;border:2px solid #fff;padding:.2rem .7rem;margin-bottom:1rem}
+      .affiche h1{font-size:clamp(2.2rem,6vw,3.8rem);line-height:1.02;text-transform:uppercase;margin:0 0 1rem;color:#fff}
+      .affiche h1 em{font-style:normal;color:#FFC9D1}
+      .affiche p{font-size:1.15rem;max-width:34rem;margin:0 0 1.4rem;color:#fff}
+      .bt{display:inline-block;padding:.75rem 1.4rem;border-radius:99px;font-weight:700;text-decoration:none;margin:0 .6rem .6rem 0}
+      .bt.blanc{background:#fff;color:#A3122B}.bt.blanc:hover{background:#FFE3E7}
+      .bt.contour{border:2px solid #fff;color:#fff}.bt.contour:hover{background:rgba(255,255,255,.15)}
+      .bt:focus-visible{outline:3px solid #fff;outline-offset:3px}
+      .grosse{justify-self:center;width:min(100%,240px);filter:drop-shadow(0 10px 0 #5E0A18);animation:pouls 2.4s ease-in-out infinite}
+      @keyframes pouls{50%{transform:scale(1.05)}}
+      .groupes{position:relative;z-index:1;display:flex;flex-wrap:wrap;gap:.5rem;justify-content:center;margin-top:1.6rem;padding-top:1.2rem;border-top:2px dashed rgba(255,255,255,.5)}
+      .groupes .titre{flex-basis:100%;text-align:center;font-weight:700;letter-spacing:.12em;text-transform:uppercase;font-size:.85rem;margin:0 0 .4rem}
+      .g{position:relative;width:52px;height:60px}.g svg{width:100%;height:100%;fill:#fff}
+      .g b{position:absolute;left:0;right:0;top:40%;text-align:center;font:700 .85rem Georgia,serif;color:#A3122B}
+      .etapes{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:1rem;margin-bottom:1rem}
+      .etapes .panel{margin:0}.etapes .n{font:700 2rem Georgia,serif;color:#A3122B;display:block}
+      @media(max-width:720px){.affiche-corps{grid-template-columns:1fr}.grosse{width:150px;order:-1}}
+      @media(prefers-reduced-motion:reduce){.pluie,.grosse{animation:none}.pluie{top:var(--y);opacity:.5}}
+    </style>
+    <section class="affiche">
+      ${pluie}
+      <div class="affiche-corps">
+        <div>
+          <span class="kicker">APPEL AUX DONNEURS</span>
+          <h1>Un peu de votre sang, <em>beaucoup</em> de vies.</h1>
+          <p>Les hôpitaux ont besoin de donneurs toute l'année. Vous ne connaissez pas votre groupe sanguin ? Aucun problème : l'analyse de votre don vous le révèle.</p>
+          ${boutons}
+        </div>
+        <svg class="grosse" viewBox="0 0 24 24" role="img" aria-label="Goutte de sang">
+          <path fill="#fff" d="M12 2C12 2 4.5 10.5 4.5 15.5a7.5 7.5 0 0 0 15 0C19.5 10.5 12 2 12 2z"/>
+          <path d="M12 11v7M8.5 14.5h7" stroke="#A3122B" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <div class="groupes"><p class="titre">Tous les groupes sont les bienvenus</p>${tuiles}</div>
+    </section>
+
+    <div class="etapes">
+      <div class="panel"><span class="n">1</span><b>Inscrivez-vous</b><br>Sans avoir besoin de connaître votre groupe sanguin.</div>
+      <div class="panel"><span class="n">2</span><b>Prenez rendez-vous</b><br>Dans l'hôpital ou le centre de votre choix.</div>
+      <div class="panel"><span class="n">3</span><b>Donnez</b><br>L'analyse révèle votre groupe, vous le retrouvez dans votre profil.</div>
+    </div>
+
+    ${horsLigne ? '<p class="vide">Démarrez le serveur (npm start) pour afficher les campagnes et les hôpitaux partenaires.</p>' : `
+      <h2>Campagnes en cours</h2>
+      ${table(['Campagne', 'Hôpital', 'Lieu', 'Dates', 'Groupe recherché'], c.map((x) => [`<b>${esc(x.titre)}</b><br>${esc(x.description)}`, esc(x.hopital), esc(x.lieu), `${esc(x.date_debut)} au ${esc(x.date_fin)}`, esc(x.groupe_sanguin_recherche || 'Tous')]))}
+      <h2>Hôpitaux et centres partenaires</h2>
+      ${table(['Nom', 'Type', 'Ville', 'Adresse', 'Téléphone'], h.map((x) => [esc(x.nom), esc(x.type_hopital.replace('_', ' ')), esc(x.ville), esc(x.adresse), esc(x.telephone)]))}`}`;
+  },
+  connexion: () => `<h1>Connexion</h1><form class="grid panel" data-form="login">
+    ${field('email', 'Email', 'email', 'required')}${field('mot_de_passe', 'Mot de passe', 'password', 'required')}
+    <label>Je suis<select name="role"><option value="donneur">Donneur</option><option value="hopital">Hôpital</option><option value="admin">Administrateur</option></select></label>
+    <button>Se connecter</button></form>`,
+  inscription: () => `<h1>Devenir donneur</h1><p>Le groupe sanguin est facultatif : il sera déterminé par l'analyse de votre premier don.</p>
+    <form class="grid panel" data-form="register">
+    ${field('prenom', 'Prénom', 'text', 'required')}${field('nom', 'Nom', 'text', 'required')}${field('email', 'Email', 'email', 'required')}
+    ${field('mot_de_passe', 'Mot de passe (6 caractères min.)', 'password', 'required minlength=6')}${field('telephone', 'Téléphone', 'tel')}${field('adresse', 'Adresse')}
+    ${field('date_naissance', 'Date de naissance', 'date', 'required')}
+    <label>Sexe<select name="sexe"><option value="F">Femme</option><option value="H">Homme</option></select></label>
+    ${field('poids', 'Poids (kg)', 'number', 'min=30 max=200 step=0.1')}${groupSelect('groupe_sanguin', 'Groupe sanguin', 'Je ne le connais pas')}
+    <button>Créer mon compte</button></form>`,
+  'inscription-hopital': () => `<h1>Inscrire un hôpital</h1><p>Votre compte sera activé après validation par l'administrateur.</p>
+    <form class="grid panel" data-form="register-hopital">
+    ${field('nom', "Nom de l'établissement", 'text', 'required')}
+    <label>Type<select name="type_hopital"><option value="hopital">Hôpital</option><option value="centre_transfusion">Centre de transfusion</option><option value="clinique">Clinique</option><option value="laboratoire">Laboratoire</option></select></label>
+    ${field('ville', 'Ville', 'text', 'required')}${field('adresse', 'Adresse')}${field('telephone', 'Téléphone', 'tel')}
+    ${field('latitude', 'Latitude', 'number', 'step=any')}${field('longitude', 'Longitude', 'number', 'step=any')}
+    ${field('email', 'Email', 'email', 'required')}${field('mot_de_passe', 'Mot de passe', 'password', 'required minlength=6')}
+    <button>Envoyer la demande</button></form>`,
+
+  // ----- Donneur -----
+  async profil() {
+    const p = await api('/donneur/profil'); const e = p.eligibilite;
+    return `<h1>Bonjour ${esc(p.prenom)}</h1><div class="panel"><p>Votre groupe sanguin : ${statutGroupe(p.groupe_sanguin, p.statut_groupe)}</p>
+      ${p.statut_groupe !== 'verifie' ? '<p>Prenez un rendez-vous : l\'analyse de votre don déterminera votre groupe.</p>' : ''}
+      <p>Éligibilité : ${e.eligible ? badge('Vous pouvez donner', 'ok') : badge('Pas pour le moment', 'bad')}</p>
+      ${e.raisons.map((r) => `<p class="err">${esc(r)}</p>`).join('')}
+      <p class="vide">Règles indicatives : la décision finale revient au médecin de l'établissement.</p></div>
+      <h2>Mes informations</h2><form class="grid panel" data-form="profil">
+      ${field('telephone', 'Téléphone', 'tel', `value="${esc(p.telephone)}"`)}${field('adresse', 'Adresse', 'text', `value="${esc(p.adresse)}"`)}
+      ${field('poids', 'Poids (kg)', 'number', `step=0.1 value="${esc(p.poids)}"`)}
+      ${p.statut_groupe === 'verifie' ? '' : `<label>Groupe sanguin<select name="groupe_sanguin"><option value="">Inconnu</option>${opts(GROUPES, p.groupe_sanguin)}</select></label>`}
+      <button>Enregistrer</button></form>`;
+  },
+  async rdv() {
+    const [rdv, hop] = await Promise.all([api('/donneur/rdv'), api('/hopitaux')]);
+    const min = new Date(Date.now() + 864e5).toISOString().slice(0, 10);
+    return `<h1>Mes rendez-vous</h1><form class="grid panel" data-form="rdv">
+      <label>Établissement<select name="id_hopital">${hop.map((h) => `<option value="${h.id_hopital}">${esc(h.nom)} (${esc(h.ville)})</option>`).join('')}</select></label>
+      ${field('date_rendez_vous', 'Date', 'date', `required min=${min}`)}${field('heure_rendez_vous', 'Heure', 'time', 'required min=08:00 max=17:00')}
+      <button>Réserver</button></form>
+      ${table(['Date', 'Heure', 'Établissement', 'Statut', ''], rdv.map((x) => [esc(x.date_rendez_vous), hm(x.heure_rendez_vous), `${esc(x.hopital)} (${esc(x.ville)})`, badge(x.statut, x.statut === 'effectue' ? 'ok' : ''), x.statut === 'planifie' ? `<button class="sec" data-act="annuler-rdv" data-id="${x.id_rendez_vous}">Annuler</button>` : '']))}`;
+  },
+  async campagnes() {
+    const c = await api('/donneur/campagnes');
+    return `<h1>Campagnes de don</h1>${table(['Campagne', 'Hôpital', 'Lieu', 'Dates', 'Groupe', ''], c.map((x) => [`<b>${esc(x.titre)}</b><br>${esc(x.description)}`, esc(x.hopital), esc(x.lieu), `${esc(x.date_debut)} au ${esc(x.date_fin)}`, esc(x.groupe_sanguin_recherche || 'Tous'),
+      x.inscrit ? `<button class="sec" data-act="desinscrire" data-id="${x.id_campagne}">Me désinscrire</button>` : `<button data-act="participer" data-id="${x.id_campagne}">Je participe</button>`]))}`;
+  },
+  async historique() {
+    const d = await api('/donneur/historique');
+    return `<h1>Historique de mes dons</h1>${table(['Date', 'Établissement', 'Volume', 'Don', 'Analyse', 'Groupe constaté'], d.map((x) => [esc(x.date_don), esc(x.hopital), `${esc(x.volume)} ml`, badge(x.statut, x.statut === 'valide' ? 'ok' : x.statut === 'rejete' ? 'bad' : ''), esc(x.analyse_statut), esc(x.groupe_sanguin_constate || '')]))}`;
+  },
+  async notifications() {
+    const n = await api('/donneur/notifications');
+    return `<h1>Notifications</h1>${n.length ? n.map((x) => `<div class="panel notif ${x.lu ? '' : 'new'}"><b>${esc(x.message)}</b><br><small>${esc(x.date_envoi)}</small> ${x.lu ? '' : `<button class="link" data-act="lu" data-id="${x.id_notification}">Marquer comme lue</button>`}</div>`).join('') : '<p class="vide">Aucune notification.</p>'}`;
+  },
+
+  // ----- Hôpital -----
+  async 'rdv-jour'() {
+    const r = await api('/hopital/rdv?date=' + state.date);
+    return `<h1>Rendez-vous du jour</h1><form class="grid panel" data-form="date">${field('date', 'Date', 'date', `value=${state.date}`)}<button class="sec">Afficher</button></form>
+      ${table(['Heure', 'Donneur', 'Téléphone', 'Groupe', ''], r.map((x) => [hm(x.heure_rendez_vous), `${esc(x.prenom)} ${esc(x.nom)}`, esc(x.telephone), statutGroupe(x.groupe_sanguin, x.statut_groupe), `<button data-act="don" data-id="${x.id_rendez_vous}">Enregistrer le don</button>`]))}`;
+  },
+  async analyses() {
+    const a = await api('/hopital/analyses');
+    return `<h1>Analyses en attente</h1>${table(['Date du don', 'Donneur', 'Groupe connu', 'Résultat de l\'analyse'], a.map((x) => [esc(x.date_don), `${esc(x.prenom)} ${esc(x.nom)}`, statutGroupe(x.groupe_sanguin, x.statut_groupe),
+      `<form data-form="analyse"><input type="hidden" name="id" value="${x.id_analyse}"><select name="groupe_sanguin_constate">${opts(GROUPES, x.groupe_sanguin)}</select><select name="statut"><option value="conforme">Conforme</option><option value="non_conforme">Non conforme</option></select><button>Valider</button></form>`]))}`;
+  },
+  async stock() {
+    const s = await api('/hopital/stock');
+    return `<h1>Stock de sang (poches)</h1>${table(['Groupe', 'Quantité', 'État', 'Mise à jour'], s.map((x) => [`<b>${esc(x.groupe_sanguin)}</b>`, esc(x.quantite_disponible), x.quantite_disponible < 5 ? badge('Stock bas', 'bad') : badge('Suffisant', 'ok'), esc(x.date_mise_a_jour || '')]))}`;
+  },
+  async demandes() {
+    const [e, r] = await Promise.all([api('/hopital/demandes/envoyees'), api('/hopital/demandes/recues')]);
+    return `<h1>Demandes de sang</h1><form class="grid panel" data-form="demande">${groupSelect('groupe_sanguin', 'Groupe')}${field('quantite_demandee', 'Poches', 'number', 'min=1 value=1 required')}
+      <label>Urgence<select name="urgence"><option>normal</option><option>urgent</option><option>critique</option></select></label><button>Publier la demande</button></form>
+      <h2>Demandes reçues des autres hôpitaux</h2>${table(['Hôpital', 'Groupe', 'Poches', 'Urgence', 'Mon stock', ''], r.map((x) => [`${esc(x.demandeur)} (${esc(x.ville)})`, esc(x.groupe_sanguin), esc(x.quantite_demandee), badge(x.urgence, x.urgence === 'critique' ? 'bad' : ''), esc(x.mon_stock), `<button data-act="accepter" data-id="${x.id_demande}">Fournir</button>`]))}
+      <h2>Mes demandes</h2>${table(['Date', 'Groupe', 'Poches', 'Urgence', 'Statut', 'Fournisseur', ''], e.map((x) => [esc(x.date_demande), esc(x.groupe_sanguin), esc(x.quantite_demandee), esc(x.urgence), badge(x.statut, x.statut === 'livree' ? 'ok' : ''), esc(x.fournisseur || ''), x.statut === 'en_attente' ? `<button class="sec" data-act="annuler-demande" data-id="${x.id_demande}">Annuler</button>` : '']))}`;
+  },
+  async 'mes-campagnes'() {
+    const c = await api('/hopital/campagnes'); const d = new Date().toISOString().slice(0, 10);
+    return `<h1>Mes campagnes</h1><form class="grid panel" data-form="campagne">${field('titre', 'Titre', 'text', 'required')}${field('lieu', 'Lieu', 'text', 'required')}
+      ${field('date_debut', 'Début', 'date', `required value=${d}`)}${field('date_fin', 'Fin', 'date', 'required')}${groupSelect('groupe_sanguin_recherche', 'Groupe recherché', 'Tous les groupes')}
+      <label>Description<textarea name="description" rows="2"></textarea></label><button>Proposer la campagne</button></form>
+      ${table(['Titre', 'Lieu', 'Dates', 'Statut'], c.map((x) => [esc(x.titre), esc(x.lieu), `${esc(x.date_debut)} au ${esc(x.date_fin)}`, badge(x.statut_publication.replaceAll('_', ' '), x.statut_publication === 'publiee' ? 'ok' : '')]))}`;
+  },
+
+  // ----- Admin -----
+  async 'admin-hopitaux'() {
+    const h = await api('/admin/hopitaux');
+    return `<h1>Hôpitaux</h1>${table(['Nom', 'Type', 'Ville', 'Email', 'Statut'], h.map((x) => [esc(x.nom), esc(x.type_hopital.replace('_', ' ')), esc(x.ville), esc(x.email), x.valide ? badge('Validé', 'ok') : `<button data-act="valider-hopital" data-id="${x.id_hopital}">Valider</button>`]))}`;
+  },
+  async 'admin-campagnes'() {
+    const c = await api('/admin/campagnes');
+    return `<h1>Campagnes</h1>${table(['Titre', 'Hôpital', 'Dates', 'Statut', ''], c.map((x) => [esc(x.titre), esc(x.hopital), `${esc(x.date_debut)} au ${esc(x.date_fin)}`, badge(x.statut_publication.replaceAll('_', ' '), x.statut_publication === 'publiee' ? 'ok' : ''),
+      x.statut_publication === 'en_attente_validation' ? `<button data-act="decision" data-id="${x.id_campagne}" data-d="publiee">Publier</button> <button class="sec" data-act="decision" data-id="${x.id_campagne}" data-d="refusee">Refuser</button>` : '']))}`;
+  },
+  async stats() {
+    const s = await api('/admin/stats'); const t = s.totaux;
+    return `<h1>Statistiques</h1><div class="kpis"><div class="panel"><b>${t.donneurs}</b>donneurs inscrits</div><div class="panel"><b>${t.hopitaux}</b>hôpitaux validés</div><div class="panel"><b>${t.dons_valides}</b>dons validés</div></div>
+      <h2>Dons par mois</h2>${table(['Mois', 'Dons'], s.dons.map((x) => [esc(x.mois), esc(x.total)]))}
+      <h2>Stock total par groupe</h2>${table(['Groupe', 'Poches'], s.stock.map((x) => [esc(x.groupe_sanguin), esc(x.total)]))}
+      <h2>Demandes par urgence</h2>${table(['Urgence', 'Demandes'], s.demandes.map((x) => [esc(x.urgence), esc(x.total)]))}`;
+  },
+};
+
+// Actions (boutons) et formulaires
+const ACT = {
+  logout: async () => { session = null; localStorage.removeItem('session'); location.hash = '#/'; },
+  'annuler-rdv': (d) => api(`/donneur/rdv/${d.id}/annuler`, 'PUT'),
+  participer: (d) => api(`/donneur/campagnes/${d.id}/participer`, 'POST'),
+  desinscrire: (d) => api(`/donneur/campagnes/${d.id}/participer`, 'DELETE'),
+  lu: (d) => api(`/donneur/notifications/${d.id}/lu`, 'PUT'),
+  don: (d) => api(`/hopital/rdv/${d.id}/don`, 'POST', {}),
+  accepter: (d) => api(`/hopital/demandes/${d.id}/accepter`, 'PUT'),
+  'annuler-demande': (d) => api(`/hopital/demandes/${d.id}/annuler`, 'PUT'),
+  'valider-hopital': (d) => api(`/admin/hopitaux/${d.id}/valider`, 'PUT'),
+  decision: (d) => api(`/admin/campagnes/${d.id}`, 'PUT', { decision: d.d }),
+};
+const ok = async (p, msg, after) => { const r = await p; toast(msg || r.message); if (after) after(); render(); };
+const FORMS = {
+  login: async (d) => { const s = await api('/auth/login', 'POST', d); startSession(s); },
+  register: async (d) => { const s = await api('/auth/register', 'POST', d); startSession(s); },
+  'register-hopital': async (d) => ok(api('/auth/register-hopital', 'POST', d), null, () => (location.hash = '#/connexion')),
+  profil: (d) => ok(api('/donneur/profil', 'PUT', d)),
+  rdv: (d) => ok(api('/donneur/rdv', 'POST', d)),
+  date: (d) => { state.date = d.date; render(); },
+  analyse: (d) => ok(api(`/hopital/analyses/${d.id}/valider`, 'PUT', d)),
+  demande: (d) => ok(api('/hopital/demandes', 'POST', d)),
+  campagne: (d) => ok(api('/hopital/campagnes', 'POST', d)),
+};
+function startSession(s) {
+  session = s; localStorage.setItem('session', JSON.stringify(s));
+  toast(`Bienvenue ${s.nom}`);
+  if (location.hash === '#/' + DEFAULT[s.role]) render(); else location.hash = '#/' + DEFAULT[s.role];
+}
+
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  try { const r = await ACT[b.dataset.act](b.dataset); if (r && r.message) toast(r.message); render(); } catch (err) { toast(err.message, true); }
+});
+document.addEventListener('submit', async (e) => {
+  const f = e.target.closest('form[data-form]'); if (!f) return;
+  e.preventDefault();
+  const data = Object.fromEntries([...new FormData(f)].filter(([, v]) => v !== ''));
+  try { await FORMS[f.dataset.form](data); } catch (err) {
+    toast(err.data && err.data.raisons ? `${err.message} : ${err.data.raisons.join(' ; ')}` : err.message, true);
+  }
+});
+
+async function render() {
+  const p = page();
+  if (!menu().some((m) => m[0] === p)) { location.hash = '#/' + (session ? DEFAULT[session.role] : 'accueil'); return; }
+  $('#menu').innerHTML = menu().map(([k, l]) => `<a href="#/${k}" class="${k === p ? 'on' : ''}">${l}</a>`).join('') +
+    (session ? `<span class="who">${esc(session.nom)}</span><button class="link" data-act="logout">Se déconnecter</button>` : '');
+  try { $('#app').innerHTML = await PAGES[p](); } catch (err) {
+    if (err.message === 'Connexion requise') { session = null; localStorage.removeItem('session'); location.hash = '#/connexion'; return; }
+    $('#app').innerHTML = `<p class="err">${esc(err.message)}</p>`;
+  }
+}
+window.addEventListener('hashchange', render);
+render();
+</script>
+</body>
+</html>
